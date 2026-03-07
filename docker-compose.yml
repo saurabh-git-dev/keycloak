@@ -30,10 +30,11 @@ services:
       KC_HTTP_ENABLED: "true"               
       KC_HEALTH_ENABLED: "true"
       KC_PROXY_HEADERS: "xforwarded"
-    command: start-dev
+    command: start
     restart: always
     volumes:
       - ./providers:/opt/keycloak/providers
+      - ./imports:/opt/keycloak/data/imports
 
 volumes:
   postgres_data:
