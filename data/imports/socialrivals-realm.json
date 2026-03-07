@@ -33,7 +33,7 @@
     "rememberMe": true,
     "verifyEmail": true,
     "loginWithEmailAllowed": true,
-    "duplicateEmailsAllowed": false,
+    "duplicateEmailsAllowed": true,
     "resetPasswordAllowed": true,
     "editUsernameAllowed": false,
     "bruteForceProtected": true,
