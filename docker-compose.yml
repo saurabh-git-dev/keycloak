@@ -34,7 +34,7 @@ services:
     restart: always
     volumes:
       - ./providers:/opt/keycloak/providers
-      - ./imports:/opt/keycloak/data/imports
+      - ./data/imports:/opt/keycloak/data/imports
 
 volumes:
   postgres_data:
