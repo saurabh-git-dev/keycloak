@@ -38,10 +38,10 @@ RUN set -eux; \
     npm install -g "pnpm@${PNPM_VERSION}"; \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /theme
-# Dependencies first, so they are only reinstalled when the lockfile changes.
-COPY themes/keycloak-theme/package.json themes/keycloak-theme/pnpm-lock.yaml themes/keycloak-theme/pnpm-workspace.yaml ./
-RUN test -f package.json || { echo "themes/keycloak-theme is empty: check out the git submodules" >&2; exit 1; }
+# Copy the whole directory (an empty submodule copies fine) so the check below can explain
+# a missing checkout. The pnpm store cache keeps reinstalls fast.
 COPY themes/keycloak-theme/ ./
+RUN test -f package.json || { echo "themes/keycloak-theme is empty: check out the git submodules" >&2; exit 1; }
 RUN --mount=type=cache,target=/pnpm-store \
     pnpm config set store-dir /pnpm-store && CI=true pnpm install --frozen-lockfile
 RUN pnpm run build
