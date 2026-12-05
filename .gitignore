@@ -1,0 +1,4 @@
+
+# Built by scripts/build-providers.sh from submodules
+providers/keycloak-email-2fa.jar
+providers/socialrivals-theme.jar

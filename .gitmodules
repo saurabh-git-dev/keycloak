@@ -1,0 +1,6 @@
+[submodule "plugins/keycloak-email-2fa"]
+	path = plugins/keycloak-email-2fa
+	url = https://github.com/saurabh-git-dev/keycloak-email-2fa.git
+[submodule "themes/keycloak-theme"]
+	path = themes/keycloak-theme
+	url = https://github.com/saurabh-git-dev/keycloak-theme.git
