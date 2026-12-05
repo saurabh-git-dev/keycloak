@@ -3,17 +3,19 @@ name: Build & Push Images to ECR
 on:
   workflow_dispatch:
     inputs:
-      keycloak_tag:
+      keycloakTag:
         description: "Tag for the keycloak image"
         required: false
+        type: string
         default: "26.8.2"
-      backup_tag:
+      backupTag:
         description: "Tag for the keycloak-backup image"
         required: false
+        type: string
         default: "26.8.2"
 
 env:
-  ECR_REGISTRY: public.ecr.aws/${{ secrets.ECR_REGISTRY_ALIAS }}
+  ECR_REGISTRY: public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}
   KEYCLOAK_REPO: keycloak
   BACKUP_REPO: keycloak-backup
 
@@ -59,14 +61,14 @@ jobs:
       - name: Build & push keycloak image
         run: |
           docker buildx build --push \
-            --tag "${{ steps.tags.outputs.keycloak_image }}:${{ github.event.inputs.keycloak_tag }}" \
+            --tag "${{ steps.tags.outputs.keycloak_image }}:${{ inputs.keycloakTag }}" \
             --tag "${{ steps.tags.outputs.keycloak_image }}:${{ steps.tags.outputs.date_tag }}" \
             .
 
       - name: Build & push keycloak-backup image
         run: |
           docker buildx build --push \
-            --tag "${{ steps.tags.outputs.backup_image }}:${{ github.event.inputs.backup_tag }}" \
+            --tag "${{ steps.tags.outputs.backup_image }}:${{ inputs.backupTag }}" \
             --tag "${{ steps.tags.outputs.backup_image }}:${{ steps.tags.outputs.date_tag }}" \
             ./backup
 
@@ -77,6 +79,6 @@ jobs:
             echo ""
             echo "| Image | Tags |"
             echo "|-------|------|"
-            echo "| \`${{ steps.tags.outputs.keycloak_image }}\` | \`${{ github.event.inputs.keycloak_tag }}\`, \`${{ steps.tags.outputs.date_tag }}\` |"
-            echo "| \`${{ steps.tags.outputs.backup_image }}\` | \`${{ github.event.inputs.backup_tag }}\`, \`${{ steps.tags.outputs.date_tag }}\` |"
+            echo "| \`${{ steps.tags.outputs.keycloak_image }}\` | \`${{ inputs.keycloakTag }}\`, \`${{ steps.tags.outputs.date_tag }}\` |"
+            echo "| \`${{ steps.tags.outputs.backup_image }}\` | \`${{ inputs.backupTag }}\`, \`${{ steps.tags.outputs.date_tag }}\` |"
           } >> "$GITHUB_STEP_SUMMARY"

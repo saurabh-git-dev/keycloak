@@ -17,12 +17,14 @@ Tailscale SSH, the same way as `socialrivals/rustdesk`.
 ## How a deploy works
 
 1. **Build & Push Images to ECR** (`build.yml`, run by hand) builds both images and pushes them
-   to `public.ecr.aws/<ECR_REGISTRY_ALIAS>/keycloak:<tag>` and `.../keycloak-backup:<tag>`.
+   to `public.ecr.aws/<PUBLIC_ECR_REGISTRY_ALIAS>/keycloak:<keycloakTag>` and `.../keycloak-backup:<backupTag>`
+   (plus a `YYYYMMDD` tag).
 2. **Deploy Keycloak** (`deploy.yml`, run by hand):
-   1. joins the tailnet as an ephemeral node tagged `tag:keycloak-deploy`;
+   1. joins the tailnet as an ephemeral node tagged `TS_DEPLOY_TAG` (default `tag:keycloak-deploy`);
    2. writes `.env` from the GitHub secrets and variables;
-   3. if the server has no database yet (`<deploy_path>/postgres` missing), or `force_restore=true`,
-      downloads a dump from S3 and uploads it to the server (see [Restoring](#restoring));
+   3. if the server has no database yet (`<deployPath>/postgres` missing), or
+      `forceRestoreLatest=true`, copies the latest backup from S3 to the server
+      (see [Restoring](#restoring));
    4. uploads `docker-compose.yml`, `deploy.sh`, `.env`, `traefik/keycloak.yml` and runs `deploy.sh`.
 
 Database migrations run automatically when the new Keycloak starts. They cannot be undone, so
@@ -104,16 +106,13 @@ Backup and restore (`S3_AWS_*`, used by the deploy workflow and the backup conta
 }
 ```
 
-If the initial dump lives under another prefix of the bucket, `<S3_BUCKET>/*` covers it;
-otherwise add its path to the `GetObject` resource.
-
 ### GitHub secrets
 
 | Secret | Used by | What |
 |---|---|---|
 | `SUBMODULES_TOKEN` | build | Fine-grained token, read-only "Contents" on `keycloak-email-2fa` and `keycloak-theme` |
 | `DEPLOY_AWS_ACCESS_KEY_ID`, `DEPLOY_AWS_SECRET_ACCESS_KEY` | build | ECR push user |
-| `ECR_REGISTRY_ALIAS` | build, deploy | ECR Public alias |
+| `PUBLIC_ECR_REGISTRY_ALIAS` | build, deploy | ECR Public alias |
 | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | deploy | Tailscale OAuth client |
 | `KEYCLOAK_SERVER_TS_HOST` | deploy | Server's tailnet IP or MagicDNS name |
 | `KEYCLOAK_SSH_USER` | deploy | SSH user on the server |
@@ -131,47 +130,68 @@ otherwise add its path to the `GetObject` resource.
 | `POSTGRES_DB`, `POSTGRES_USER` | `keycloak` | Database name and user |
 | `KEYCLOAK_ADMIN` | `admin` | Bootstrap admin user name |
 | `BACKUP_INTERVAL_SECONDS` | `21600` | Backup interval (6 hours) |
+| `TS_DEPLOY_TAG` | `tag:keycloak-deploy` | Tailscale tag of the deploy runner |
 
 ## First deploy onto a new machine
 
 1. Run **Build & Push Images to ECR**.
-2. Upload the initial database dump to the S3 bucket (any key).
-3. Run **Deploy Keycloak** with `restore_s3_key` set to that key.
+2. Put the initial database in S3 at `<S3_PREFIX>/latest/` (see [Restoring](#restoring)).
+   The current prod export (gzipped `pg_dump` custom format) can go there as is:
+   `aws s3 cp prod.sql.gz s3://<S3_BUCKET>/<S3_PREFIX>/latest/keycloak-db-latest.sql.gz`
+3. Run **Deploy Keycloak** with the default inputs.
 4. After it finishes, in the admin console: Authentication → **custom browser** →
    **Conditional 2FA**: add **Email OTP (No Enrollment)** as *Alternative* and delete the
    old **Email OTP** step (only needed once, when coming from the old email OTP plugin).
 
-Later deploys need no restore inputs: the server keeps its database in `<deploy_path>/postgres`.
+Later deploys restore nothing: the server keeps its database in `<deployPath>/postgres`.
+Once the first `.sql` backup is in `latest/`, the `.sql.gz` is no longer used and can be deleted.
 
 ## Backups
 
 The `backup` container dumps the database when it starts and then every
-`BACKUP_INTERVAL_SECONDS`:
+`BACKUP_INTERVAL_SECONDS`, in the same format and layout as srdm (plain SQL,
+`pg_dump --format=plain --no-owner --no-privileges`):
 
-- `s3://<S3_BUCKET>/<S3_PREFIX>/YYYY-MM/DD-HHMMSS/keycloak-db-<ts>.dump` (point in time)
-- `s3://<S3_BUCKET>/<S3_PREFIX>/latest/keycloak-db-latest.dump` (overwritten each time)
+- `s3://<S3_BUCKET>/<S3_PREFIX>/YYYY-MM/DD-HHMMSS/keycloak-db-DD-HHMMSS.sql` (point in time)
+- `s3://<S3_BUCKET>/<S3_PREFIX>/latest/keycloak-db-latest.sql` (overwritten each time)
 
-Check them in the backup container's logs (Dozzle) or with `aws s3 ls`.
+A dump under 100 KB is not uploaded, so a broken dump never replaces `latest/`. Check the
+backups in the backup container's logs (Dozzle) or with `aws s3 ls`.
+
+The backup image uses the same PostgreSQL release as the server (`postgres:16.15`): a newer
+`pg_dump` writes SQL (`\restrict`) that an older `psql` rejects. Bump both together.
 
 ## Restoring
 
-The deploy workflow restores when the server has no database, or when `force_restore=true`
-(this **replaces** the server's database). It uses `restore_s3_key`, or by default
-`<S3_PREFIX>/latest/keycloak-db-latest.dump`. With no dump and no database the deploy stops,
-unless `allow_empty_db=true` (a brand-new Keycloak).
+The deploy workflow restores when the server has no database, or when
+`forceRestoreLatest=true` (this **replaces** the server's database). It takes the first of
+these that exists:
 
-Accepted dump formats, each either as is or gzipped:
+1. `<S3_PREFIX>/latest/keycloak-db-latest.sql` (what the backup container writes)
+2. `<S3_PREFIX>/latest/keycloak-db-latest.sql.gz` (the initial prod export)
 
-- `pg_dump` custom format (`pg_dump -Fc`), what the backup container writes;
-- plain SQL (`pg_dump` default output).
+If neither exists, Keycloak starts with an empty database.
 
-Owners and grants in the dump are ignored, so it may come from a server with other database
-user names. Keycloak's cluster membership table is cleared after a restore.
+`deploy.sh` detects the format from the content: plain SQL or `pg_dump` custom format, each
+either as is or gzipped. It refuses a file under 10 KB, so a failed download never wipes the
+database. Owners and grants in the dump are ignored, so it may come from a server with other
+database user names. Keycloak's cluster membership table is cleared after a restore.
+
+To restore an older point in time, copy that timestamped `.sql` over `latest/keycloak-db-latest.sql`
+and deploy with `forceRestoreLatest=true`.
+
+To convert a custom-format export to plain SQL by hand:
+
+```sh
+gzip -dc prod.sql.gz | docker run -i --rm postgres:16.15 pg_restore --no-owner --no-acl -f - > keycloak-db-latest.sql
+```
 
 ## Logs (Dozzle)
 
 `http://<server tailnet name>:8888` from any device on the tailnet: live logs of every
-container, with search. It listens on the server's Tailscale address only, never publicly.
+container, with search. Dozzle is not behind Traefik: Docker publishes it on the server's
+Tailscale IP only (`DOZZLE_BIND_IP`, set by `deploy.sh` from `tailscale ip -4`), so it is never
+reachable from the internet. If Tailscale is missing at deploy time it binds to 127.0.0.1.
 
 ## Local development
 

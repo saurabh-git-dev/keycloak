@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs on the server (uploaded by .github/workflows/deploy.yml). Works on a blank machine:
 # installs Docker + Compose if missing, restores the database if a dump was uploaded to
-# restore/keycloak.dump, then pulls and starts the stack.
+# restore/keycloak-db-latest.sql, then pulls and starts the stack.
 #
 # Usage: deploy.sh [--down] [DEPLOY_PATH]     (default DEPLOY_PATH: /opt/keycloak)
 set -Eeuo pipefail
@@ -21,7 +21,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 ENV_FILE="$DEPLOY_PATH/.env"
-RESTORE_FILE="$DEPLOY_PATH/restore/keycloak.dump"
+RESTORE_FILE="$DEPLOY_PATH/restore/keycloak-db-latest.sql"
 
 # DEPLOY_SUDO overrides sudo detection (e.g. DEPLOY_SUDO= to run without sudo).
 if [ -n "${DEPLOY_SUDO+x}" ]; then SUDO="$DEPLOY_SUDO"
@@ -55,7 +55,9 @@ wait_for_postgres() {
     local user db
     user="$(read_env POSTGRES_USER)"; db="$(read_env POSTGRES_DB)"
     for _ in $(seq 60); do
-        compose exec -T postgres pg_isready -q -U "$user" -d postgres && return 0
+        # TCP, not the socket: on a blank volume the image's init runs a temporary socket-only
+        # server that is "ready" for a moment and then shuts down.
+        compose exec -T postgres pg_isready -q -h 127.0.0.1 -U "$user" -d postgres && return 0
         sleep 2
     done
     fail "postgres did not become ready"
@@ -65,7 +67,11 @@ restore_database() {
     [ -f "$RESTORE_FILE" ] || return 0
     local user db
     user="$(read_env POSTGRES_USER)"; db="$(read_env POSTGRES_DB)"
-    log "restoring database '$db' from restore/keycloak.dump ($(du -h "$RESTORE_FILE" | cut -f1))"
+    log "restoring database '$db' from restore/keycloak-db-latest.sql ($(du -h "$RESTORE_FILE" | cut -f1))"
+    # Never drop the database for a truncated or failed download.
+    local size
+    size=$(wc -c < "$RESTORE_FILE")
+    [ "$size" -ge 10000 ] || fail "restore/keycloak-db-latest.sql is only $size bytes; refusing to replace the database (file left in place)"
 
     compose stop keycloak backup >/dev/null 2>&1 || true
     compose up -d postgres
@@ -73,8 +79,8 @@ restore_database() {
     compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U "$user" -d postgres \
         -c "DROP DATABASE IF EXISTS \"$db\"" -c "CREATE DATABASE \"$db\" OWNER \"$user\""
 
-    # Accepted: pg_dump custom format (-Fc, what backup.sh writes) or plain SQL, each either
-    # as is or gzipped (e.g. *.sql.gz exports).
+    # Accepted: plain SQL (what backup.sh writes) or a pg_dump custom archive, each either as
+    # is or gzipped (e.g. the older *.sql.gz exports). The content decides, not the file name.
     local cat_cmd=cat
     if [ "$(head -c 2 "$RESTORE_FILE" | od -An -tx1 | tr -d ' ')" = "1f8b" ]; then cat_cmd="gzip -dc"; fi
     if [ "$($cat_cmd "$RESTORE_FILE" | head -c 5)" = "PGDMP" ]; then

@@ -1,5 +1,6 @@
-# Periodic Postgres backups to S3. The client major version must match the server (postgres:16).
-FROM postgres:16-alpine
+# Periodic Postgres backups to S3. Keep the same PostgreSQL release as the server image in
+# docker-compose.yml: a newer pg_dump writes SQL (e.g. \restrict) that an older psql rejects.
+FROM postgres:16.15-alpine
 
 RUN apk add --no-cache aws-cli tzdata
 

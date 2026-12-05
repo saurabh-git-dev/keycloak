@@ -3,30 +3,26 @@ name: Deploy Keycloak
 on:
   workflow_dispatch:
     inputs:
-      keycloak_tag:
+      keycloakTag:
         description: "Tag of the keycloak image to deploy"
         required: false
+        type: string
         default: "26.8.2"
-      backup_tag:
+      backupTag:
         description: "Tag of the keycloak-backup image to deploy"
         required: false
+        type: string
         default: "26.8.2"
-      deploy_path:
-        description: "Absolute path on the server"
+      deployPath:
+        description: "Target directory on the server"
         required: false
+        type: string
         default: "/opt/keycloak"
-      restore_s3_key:
-        description: "S3 key (in S3_BUCKET) of the dump to restore. Empty = <S3_PREFIX>/latest/keycloak-db-latest.dump"
+      forceRestoreLatest:
+        description: "Restore latest S3 SQL backup even if the server already has a database (replaces it)"
         required: false
-        default: ""
-      force_restore:
-        description: "Restore even if the server already has a database (replaces it!) (true/false)"
-        required: false
-        default: "false"
-      allow_empty_db:
-        description: "If there is no database and no dump, start with an empty Keycloak (true/false)"
-        required: false
-        default: "false"
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy-keycloak
@@ -45,7 +41,7 @@ jobs:
         run: |
           missing=""
           for name in TS_OAUTH_CLIENT_ID TS_OAUTH_SECRET KEYCLOAK_SERVER_TS_HOST KEYCLOAK_SSH_USER \
-                      ECR_REGISTRY_ALIAS S3_AWS_ACCESS_KEY_ID S3_AWS_SECRET_ACCESS_KEY S3_BUCKET \
+                      PUBLIC_ECR_REGISTRY_ALIAS S3_AWS_ACCESS_KEY_ID S3_AWS_SECRET_ACCESS_KEY S3_BUCKET \
                       POSTGRES_PASSWORD KEYCLOAK_DOMAIN ACME_EMAIL; do
             [ -n "${!name}" ] || missing="$missing $name"
           done
@@ -58,7 +54,7 @@ jobs:
           TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
           KEYCLOAK_SERVER_TS_HOST: ${{ secrets.KEYCLOAK_SERVER_TS_HOST }}
           KEYCLOAK_SSH_USER: ${{ secrets.KEYCLOAK_SSH_USER }}
-          ECR_REGISTRY_ALIAS: ${{ secrets.ECR_REGISTRY_ALIAS }}
+          PUBLIC_ECR_REGISTRY_ALIAS: ${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}
           S3_AWS_ACCESS_KEY_ID: ${{ secrets.S3_AWS_ACCESS_KEY_ID }}
           S3_AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_AWS_SECRET_ACCESS_KEY }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
@@ -71,15 +67,15 @@ jobs:
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:keycloak-deploy
+          tags: ${{ vars.TS_DEPLOY_TAG || 'tag:keycloak-deploy' }}
           ping: ${{ secrets.KEYCLOAK_SERVER_TS_HOST }}
 
       - name: Generate .env file
         run: |
           umask 077
           cat > .env <<EOF
-          KEYCLOAK_IMAGE=public.ecr.aws/${{ secrets.ECR_REGISTRY_ALIAS }}/keycloak:${{ github.event.inputs.keycloak_tag }}
-          BACKUP_IMAGE=public.ecr.aws/${{ secrets.ECR_REGISTRY_ALIAS }}/keycloak-backup:${{ github.event.inputs.backup_tag }}
+          KEYCLOAK_IMAGE=public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}/keycloak:${{ inputs.keycloakTag }}
+          BACKUP_IMAGE=public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}/keycloak-backup:${{ inputs.backupTag }}
           KEYCLOAK_DOMAIN=${{ vars.KEYCLOAK_DOMAIN }}
           KC_HOSTNAME=https://${{ vars.KEYCLOAK_DOMAIN }}
           ACME_EMAIL=${{ vars.ACME_EMAIL }}
@@ -97,7 +93,7 @@ jobs:
           EOF
           sed -i 's/^[[:space:]]*//' .env
 
-      - name: Restore database from S3 if the server has none
+      - name: Restore latest backup from S3 if the server has no database
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.S3_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_AWS_SECRET_ACCESS_KEY }}
@@ -105,14 +101,14 @@ jobs:
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
           S3_PREFIX: ${{ secrets.S3_PREFIX || 'keycloak' }}
           TARGET: ${{ secrets.KEYCLOAK_SSH_USER }}@${{ secrets.KEYCLOAK_SERVER_TS_HOST }}
-          DEPLOY_PATH: ${{ github.event.inputs.deploy_path }}
-          RESTORE_KEY: ${{ github.event.inputs.restore_s3_key }}
-          FORCE_RESTORE: ${{ github.event.inputs.force_restore }}
-          ALLOW_EMPTY_DB: ${{ github.event.inputs.allow_empty_db }}
+          DEPLOY_PATH: ${{ inputs.deployPath }}
+          FORCE_RESTORE: ${{ inputs.forceRestoreLatest }}
         run: |
-          set -eu
+          set -euo pipefail
           SSH="ssh -o StrictHostKeyChecking=no $TARGET"
-          KEY="${RESTORE_KEY:-$S3_PREFIX/latest/keycloak-db-latest.dump}"
+          # Plain SQL (what backup.sh writes) first, then a gzipped export (the initial prod dump).
+          # Once a .sql backup exists the .sql.gz is ignored and can be deleted.
+          LATEST_KEYS="$S3_PREFIX/latest/keycloak-db-latest.sql $S3_PREFIX/latest/keycloak-db-latest.sql.gz"
 
           DB_EXISTS=$($SSH "[ -d '$DEPLOY_PATH/postgres' ] && echo yes || echo no")
           if [ "$DB_EXISTS" = "yes" ] && [ "$FORCE_RESTORE" != "true" ]; then
@@ -120,24 +116,26 @@ jobs:
             exit 0
           fi
 
-          if aws s3 ls "s3://$S3_BUCKET/$KEY" > /dev/null 2>&1; then
-            echo "Restoring s3://$S3_BUCKET/$KEY"
-            aws s3 cp --only-show-errors "s3://$S3_BUCKET/$KEY" /tmp/keycloak.dump
-            $SSH "mkdir -p '$DEPLOY_PATH/restore'"
-            $SSH "cat > '$DEPLOY_PATH/restore/keycloak.dump'" < /tmp/keycloak.dump
-            echo "Uploaded; deploy.sh restores it before starting Keycloak."
-          elif [ "$ALLOW_EMPTY_DB" = "true" ]; then
-            echo "No dump at s3://$S3_BUCKET/$KEY; starting with an empty database (allow_empty_db=true)."
-          else
-            echo "No dump at s3://$S3_BUCKET/$KEY and no database on the server."
-            echo "Set restore_s3_key to the dump to restore, or allow_empty_db=true for a fresh Keycloak."
-            exit 1
-          fi
+          for key in $LATEST_KEYS; do
+            # Exact key: "aws s3 ls" matches prefixes (.sql would match .sql.gz).
+            if aws s3api head-object --bucket "$S3_BUCKET" --key "$key" > /dev/null 2>&1; then
+              if [ "$DB_EXISTS" = "yes" ]; then
+                echo "forceRestoreLatest=true: replacing the server's database with the latest backup."
+              fi
+              echo "Restoring s3://$S3_BUCKET/$key"
+              $SSH "mkdir -p '$DEPLOY_PATH/restore'"
+              aws s3 cp --only-show-errors "s3://$S3_BUCKET/$key" - \
+                | $SSH "cat > '$DEPLOY_PATH/restore/keycloak-db-latest.sql'"
+              echo "Uploaded; deploy.sh restores it (format detected from content) before starting Keycloak."
+              exit 0
+            fi
+          done
+          echo "No backup in s3://$S3_BUCKET/$S3_PREFIX/latest/; starting with an empty database."
 
       - name: Deploy on the server over tailnet SSH
         env:
           TARGET: ${{ secrets.KEYCLOAK_SSH_USER }}@${{ secrets.KEYCLOAK_SERVER_TS_HOST }}
-          DEPLOY_PATH: ${{ github.event.inputs.deploy_path }}
+          DEPLOY_PATH: ${{ inputs.deployPath }}
         run: |
           set -eu
           SSH="ssh -o StrictHostKeyChecking=no $TARGET"
@@ -150,8 +148,8 @@ jobs:
           {
             echo "### Keycloak deployed"
             echo ""
-            echo "- keycloak: \`${{ github.event.inputs.keycloak_tag }}\`"
-            echo "- keycloak-backup: \`${{ github.event.inputs.backup_tag }}\`"
+            echo "- keycloak: \`${{ inputs.keycloakTag }}\`"
+            echo "- keycloak-backup: \`${{ inputs.backupTag }}\`"
             echo "- URL: https://${{ vars.KEYCLOAK_DOMAIN }}"
             echo "- Logs (Dozzle, tailnet only): http://<server tailnet name>:8888"
           } >> "$GITHUB_STEP_SUMMARY"
