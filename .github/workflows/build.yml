@@ -1,0 +1,82 @@
+name: Build & Push Images to ECR
+
+on:
+  workflow_dispatch:
+    inputs:
+      keycloak_tag:
+        description: "Tag for the keycloak image"
+        required: false
+        default: "26.8.2"
+      backup_tag:
+        description: "Tag for the keycloak-backup image"
+        required: false
+        default: "26.8.2"
+
+env:
+  ECR_REGISTRY: public.ecr.aws/${{ secrets.ECR_REGISTRY_ALIAS }}
+  KEYCLOAK_REPO: keycloak
+  BACKUP_REPO: keycloak-backup
+
+jobs:
+  build-and-push:
+    name: Build & Push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v6
+        with:
+          # The plugin and theme submodules are private: the default GITHUB_TOKEN cannot read
+          # them. SUBMODULES_TOKEN = fine-grained token with read-only "Contents" access to
+          # keycloak-email-2fa and keycloak-theme.
+          token: ${{ secrets.SUBMODULES_TOKEN }}
+          submodules: recursive
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.DEPLOY_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.DEPLOY_AWS_SECRET_ACCESS_KEY }}
+          # ECR Public is only available in us-east-1
+          aws-region: us-east-1
+
+      - name: Login to Amazon ECR Public
+        run: |
+          aws ecr-public get-login-password --region us-east-1 \
+            | docker login --username AWS --password-stdin public.ecr.aws
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Set image tags
+        id: tags
+        run: |
+          DATE_TAG=$(date +%Y%m%d)
+          echo "keycloak_image=${{ env.ECR_REGISTRY }}/${{ env.KEYCLOAK_REPO }}" >> "$GITHUB_OUTPUT"
+          echo "backup_image=${{ env.ECR_REGISTRY }}/${{ env.BACKUP_REPO }}" >> "$GITHUB_OUTPUT"
+          echo "date_tag=${DATE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & push keycloak image
+        run: |
+          docker buildx build --push \
+            --tag "${{ steps.tags.outputs.keycloak_image }}:${{ github.event.inputs.keycloak_tag }}" \
+            --tag "${{ steps.tags.outputs.keycloak_image }}:${{ steps.tags.outputs.date_tag }}" \
+            .
+
+      - name: Build & push keycloak-backup image
+        run: |
+          docker buildx build --push \
+            --tag "${{ steps.tags.outputs.backup_image }}:${{ github.event.inputs.backup_tag }}" \
+            --tag "${{ steps.tags.outputs.backup_image }}:${{ steps.tags.outputs.date_tag }}" \
+            ./backup
+
+      - name: Summary
+        run: |
+          {
+            echo "### Images pushed to ECR Public"
+            echo ""
+            echo "| Image | Tags |"
+            echo "|-------|------|"
+            echo "| \`${{ steps.tags.outputs.keycloak_image }}\` | \`${{ github.event.inputs.keycloak_tag }}\`, \`${{ steps.tags.outputs.date_tag }}\` |"
+            echo "| \`${{ steps.tags.outputs.backup_image }}\` | \`${{ github.event.inputs.backup_tag }}\`, \`${{ steps.tags.outputs.date_tag }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,3 +1,9 @@
+# Production stack, deployed by .github/workflows/deploy.yml (see README.md).
+# All settings come from .env, which the deploy workflow generates from GitHub secrets.
+#
+# Local use: `docker compose up --build` builds the Keycloak image from ./Dockerfile
+# (set KEYCLOAK_IMAGE to any local tag, e.g. socialrivals/keycloak:local).
+
 services:
   postgres:
     image: postgres:16.2
@@ -6,18 +12,18 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - ./postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
       timeout: 5s
       retries: 5
-    restart: always
-    
+    restart: unless-stopped
+
   keycloak:
-    # Built from ./Dockerfile (Keycloak + email OTP plugin + theme, from the submodules).
+    # Keycloak + email OTP plugin + login theme, built from ./Dockerfile.
+    image: ${KEYCLOAK_IMAGE:-socialrivals/keycloak:local}
     build: .
-    image: socialrivals/keycloak:local
     depends_on:
       postgres:
         condition: service_healthy
@@ -26,16 +32,67 @@ services:
       KC_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
       KC_DB_USERNAME: ${POSTGRES_USER}
       KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
-      KC_HOSTNAME: ${KC_HOSTNAME}      
-      KC_HTTP_ENABLED: "true"               
+      # Only used when the database has no admin yet (a fresh install).
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-}
+      KC_HOSTNAME: ${KC_HOSTNAME}
+      KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
       KC_PROXY_HEADERS: "xforwarded"
     command: start --optimized
-    restart: always
-    volumes:
-      - ./data/imports:/opt/keycloak/data/imports
+    restart: unless-stopped
 
-volumes:
-  postgres_data:
+  backup:
+    image: ${BACKUP_IMAGE:-socialrivals/keycloak-backup:local}
+    build: ./backup
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      # Empty on AWS; set to test against S3-compatible storage (e.g. MinIO).
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_PREFIX: ${S3_PREFIX:-keycloak}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-21600}
+      TZ: ${TZ:-UTC}
+    restart: unless-stopped
+
+  traefik:
+    image: traefik:v3.4
+    restart: unless-stopped
+    command:
+      - --log.level=INFO
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --providers.file.directory=/dynamic
+      - --providers.file.watch=true
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.le.acme.httpchallenge=true
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./traefik:/dynamic:ro
+      - ./letsencrypt:/letsencrypt
+
+  # Live container logs in the browser. Bound to the server's Tailscale address only
+  # (deploy.sh fills DOZZLE_BIND_IP), so it is reachable from the tailnet, never publicly.
+  dozzle:
+    image: amir20/dozzle:${DOZZLE_VERSION:-latest}
+    environment:
+      DOZZLE_HOSTNAME: keycloak
+      DOZZLE_NO_ANALYTICS: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "${DOZZLE_BIND_IP:-127.0.0.1}:8888:8080"
+    restart: unless-stopped

@@ -1,0 +1,30 @@
+# Traefik routes for Keycloak. deploy.sh replaces __KEYCLOAK_DOMAIN__ from .env.
+http:
+  routers:
+    keycloak-web:
+      rule: "Host(`__KEYCLOAK_DOMAIN__`)"
+      entryPoints:
+        - web
+      middlewares:
+        - redirect-to-https
+      service: noop@internal
+
+    keycloak-websecure:
+      rule: "Host(`__KEYCLOAK_DOMAIN__`)"
+      entryPoints:
+        - websecure
+      service: keycloak
+      tls:
+        certResolver: le
+
+  middlewares:
+    redirect-to-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+
+  services:
+    keycloak:
+      loadBalancer:
+        servers:
+          - url: "http://keycloak:8080"

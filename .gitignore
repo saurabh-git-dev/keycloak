@@ -2,3 +2,9 @@
 # Built by scripts/build-providers.sh from submodules
 providers/keycloak-email-2fa.jar
 providers/socialrivals-theme.jar
+
+# Server-side state created by deploy.sh / docker-compose.yml
+.env
+postgres/
+letsencrypt/
+restore/

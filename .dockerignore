@@ -12,3 +12,14 @@ plugins/keycloak-email-2fa/dist
 
 providers/*
 !providers/keycloak-restrict-client-auth.jar
+
+# Deployment files and server-side state (never part of the image)
+.github
+backup
+traefik
+deploy.sh
+docker-compose.yml
+.env
+postgres
+letsencrypt
+restore
