@@ -16,7 +16,7 @@ on:
 
 env:
   ECR_REGISTRY: public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}
-  BACKUP_REPO: keycloak-backup
+  BACKUP_REPO: keycloak/keycloak-backup
 
 jobs:
   build-and-push:

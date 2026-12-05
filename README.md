@@ -22,7 +22,7 @@ Tailscale SSH, the same way as `socialrivals/rustdesk`.
      the private `<AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/keycloak:<keycloakTag>`
      (and `:latest`). Use `buildRunner` `ubuntu-24.04-arm` if the server is arm64.
    - **Build Backup Image** (`build-backup.yml`) pushes
-     `public.ecr.aws/<PUBLIC_ECR_REGISTRY_ALIAS>/keycloak-backup:<tag>`. It rarely changes;
+     `public.ecr.aws/<PUBLIC_ECR_REGISTRY_ALIAS>/keycloak/keycloak-backup:<tag>`. It rarely changes;
      the deploy uses the tag in the `BACKUP_TAG` variable.
 2. **Deploy Keycloak** (`deploy.yml`, run by hand):
    1. joins the tailnet as an ephemeral node tagged `TS_DEPLOY_TAG` (default `tag:keycloak-deploy`);
@@ -73,7 +73,7 @@ Create an OAuth client (Settings → OAuth clients) with the `auth_keys` write s
 ### AWS
 
 1. A private ECR repository `keycloak` in `AWS_REGION`, and an ECR Public repository
-   `keycloak-backup` (us-east-1; it holds only Postgres tools and `backup.sh`).
+   `keycloak/keycloak-backup` (us-east-1; it holds only Postgres tools and `backup.sh`).
 2. An S3 bucket for backups. Add a lifecycle rule on `<S3_PREFIX>/` to expire old
    timestamped dumps (e.g. after 30 days); `latest/` is overwritten on every backup.
 3. Two IAM users, with these policies.
@@ -91,7 +91,7 @@ Build and deploy (`DEPLOY_AWS_*`: pushes both images, and gives the server a pul
         "ecr-public:DescribeImages", "ecr-public:DescribeRepositories",
         "ecr-public:InitiateLayerUpload", "ecr-public:PutImage", "ecr-public:UploadLayerPart"
       ],
-      "Resource": "arn:aws:ecr-public::<AWS_ACCOUNT_ID>:repository/keycloak-backup"
+      "Resource": "arn:aws:ecr-public::<AWS_ACCOUNT_ID>:repository/keycloak/keycloak-backup"
     },
     {
       "Effect": "Allow",

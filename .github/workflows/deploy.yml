@@ -82,7 +82,7 @@ jobs:
           umask 077
           cat > .env <<EOF
           KEYCLOAK_IMAGE=${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/keycloak:${{ inputs.keycloakTag }}
-          BACKUP_IMAGE=public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}/keycloak-backup:${{ vars.BACKUP_TAG || '1.0.0' }}
+          BACKUP_IMAGE=public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}/keycloak/keycloak-backup:${{ vars.BACKUP_TAG || '1.0.0' }}
           KEYCLOAK_DOMAIN=${{ vars.KEYCLOAK_DOMAIN }}
           KC_HOSTNAME=https://${{ vars.KEYCLOAK_DOMAIN }}
           ACME_EMAIL=${{ vars.ACME_EMAIL }}
