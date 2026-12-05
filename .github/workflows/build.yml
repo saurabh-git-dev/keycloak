@@ -26,14 +26,24 @@ jobs:
     runs-on: ${{ inputs.buildRunner }}
 
     steps:
-      - name: Checkout repository with submodules
+      - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          # The plugin and theme submodules are private: the default GITHUB_TOKEN cannot read
-          # them. SUBMODULES_TOKEN = fine-grained token with read-only "Contents" access to
-          # keycloak-email-2fa and keycloak-theme.
-          token: ${{ secrets.SUBMODULES_TOKEN }}
-          submodules: recursive
+          # Without this, checkout's GITHUB_TOKEN header would also be sent for the submodules.
+          persist-credentials: false
+
+      # The plugin and theme submodules are private: the default GITHUB_TOKEN cannot read them.
+      # SUBMODULES_TOKEN = fine-grained token with read-only "Contents" access to
+      # keycloak-email-2fa and keycloak-theme (this repository itself is not needed).
+      - name: Checkout submodules
+        env:
+          SUBMODULES_TOKEN: ${{ secrets.SUBMODULES_TOKEN }}
+        run: |
+          [ -n "$SUBMODULES_TOKEN" ] || { echo "Missing SUBMODULES_TOKEN secret (see README.md)"; exit 1; }
+          git config --global url."https://x-access-token:${SUBMODULES_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git submodule update --init --recursive
+          git config --global --remove-section url."https://x-access-token:${SUBMODULES_TOKEN}@github.com/"
+          git submodule status --recursive
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
