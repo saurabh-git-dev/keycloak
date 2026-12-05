@@ -1,0 +1,14 @@
+# Only the submodule sources and the one committed provider jar go into the image build.
+**/.git
+**/node_modules
+data
+scripts
+
+themes/keycloak-theme/dist
+themes/keycloak-theme/dist_keycloak
+
+plugins/keycloak-email-2fa/build
+plugins/keycloak-email-2fa/dist
+
+providers/*
+!providers/keycloak-restrict-client-auth.jar

@@ -15,7 +15,9 @@ services:
     restart: always
     
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
+    # Built from ./Dockerfile (Keycloak + email OTP plugin + theme, from the submodules).
+    build: .
+    image: socialrivals/keycloak:local
     depends_on:
       postgres:
         condition: service_healthy
@@ -30,10 +32,9 @@ services:
       KC_HTTP_ENABLED: "true"               
       KC_HEALTH_ENABLED: "true"
       KC_PROXY_HEADERS: "xforwarded"
-    command: start
+    command: start --optimized
     restart: always
     volumes:
-      - ./providers:/opt/keycloak/providers
       - ./data/imports:/opt/keycloak/data/imports
 
 volumes:
