@@ -20,7 +20,8 @@ ARG KEYCLOAK_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 WORKDIR /plugin
 COPY plugins/keycloak-email-2fa/ ./
-RUN test -f upstream/pom.xml || { echo "plugins/keycloak-email-2fa/upstream is empty: check out the git submodules" >&2; exit 1; }
+# build.sh uses upstream/ if checked out, else downloads the commit pinned in upstream.ref.
+RUN test -f build.sh || { echo "plugins/keycloak-email-2fa is empty: check out the git submodules" >&2; exit 1; }
 RUN --mount=type=cache,target=/root/.m2 \
     KEYCLOAK_VERSION="$KEYCLOAK_VERSION" bash ./build.sh --out /out
 
