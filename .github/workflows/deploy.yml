@@ -8,11 +8,6 @@ on:
         required: false
         type: string
         default: "26.8.2"
-      backupTag:
-        description: "Tag of the keycloak-backup image to deploy"
-        required: false
-        type: string
-        default: "26.8.2"
       deployPath:
         description: "Target directory on the server"
         required: false
@@ -41,8 +36,9 @@ jobs:
         run: |
           missing=""
           for name in TS_OAUTH_CLIENT_ID TS_OAUTH_SECRET KEYCLOAK_SERVER_TS_HOST KEYCLOAK_SSH_USER \
+                      AWS_ACCOUNT_ID AWS_REGION DEPLOY_AWS_ACCESS_KEY_ID DEPLOY_AWS_SECRET_ACCESS_KEY \
                       PUBLIC_ECR_REGISTRY_ALIAS S3_AWS_ACCESS_KEY_ID S3_AWS_SECRET_ACCESS_KEY S3_BUCKET \
-                      POSTGRES_PASSWORD KEYCLOAK_DOMAIN ACME_EMAIL; do
+                      KEYCLOAK_DOMAIN ACME_EMAIL; do
             [ -n "${!name}" ] || missing="$missing $name"
           done
           if [ -n "$missing" ]; then
@@ -54,13 +50,24 @@ jobs:
           TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
           KEYCLOAK_SERVER_TS_HOST: ${{ secrets.KEYCLOAK_SERVER_TS_HOST }}
           KEYCLOAK_SSH_USER: ${{ secrets.KEYCLOAK_SSH_USER }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          DEPLOY_AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOY_AWS_ACCESS_KEY_ID }}
+          DEPLOY_AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOY_AWS_SECRET_ACCESS_KEY }}
           PUBLIC_ECR_REGISTRY_ALIAS: ${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}
           S3_AWS_ACCESS_KEY_ID: ${{ secrets.S3_AWS_ACCESS_KEY_ID }}
           S3_AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_AWS_SECRET_ACCESS_KEY }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           KEYCLOAK_DOMAIN: ${{ vars.KEYCLOAK_DOMAIN }}
           ACME_EMAIL: ${{ vars.ACME_EMAIL }}
+
+      # Used to log the server in to the private ECR registry for the pull.
+      - name: Authenticate to AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.DEPLOY_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.DEPLOY_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
 
       - name: Connect runner to Tailscale
         uses: tailscale/github-action@v4
@@ -74,14 +81,14 @@ jobs:
         run: |
           umask 077
           cat > .env <<EOF
-          KEYCLOAK_IMAGE=public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}/keycloak:${{ inputs.keycloakTag }}
-          BACKUP_IMAGE=public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}/keycloak-backup:${{ inputs.backupTag }}
+          KEYCLOAK_IMAGE=${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/keycloak:${{ inputs.keycloakTag }}
+          BACKUP_IMAGE=public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}/keycloak-backup:${{ vars.BACKUP_TAG || '1.0.0' }}
           KEYCLOAK_DOMAIN=${{ vars.KEYCLOAK_DOMAIN }}
           KC_HOSTNAME=https://${{ vars.KEYCLOAK_DOMAIN }}
           ACME_EMAIL=${{ vars.ACME_EMAIL }}
           POSTGRES_DB=${{ vars.POSTGRES_DB || 'keycloak' }}
           POSTGRES_USER=${{ vars.POSTGRES_USER || 'keycloak' }}
-          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD || 'keycloak' }}
           KEYCLOAK_ADMIN=${{ vars.KEYCLOAK_ADMIN || 'admin' }}
           KEYCLOAK_ADMIN_PASSWORD=${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
           AWS_ACCESS_KEY_ID=${{ secrets.S3_AWS_ACCESS_KEY_ID }}
@@ -136,12 +143,27 @@ jobs:
         env:
           TARGET: ${{ secrets.KEYCLOAK_SSH_USER }}@${{ secrets.KEYCLOAK_SERVER_TS_HOST }}
           DEPLOY_PATH: ${{ inputs.deployPath }}
+          ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com
         run: |
-          set -eu
-          SSH="ssh -o StrictHostKeyChecking=no $TARGET"
+          set -euo pipefail
+          SSH="ssh -o ConnectTimeout=10 -o StrictHostKeyChecking=no $TARGET"
+
+          # Don't leave the registry credentials on the server.
+          cleanup() {
+            $SSH "[ -x '$DEPLOY_PATH/deploy.sh' ] && '$DEPLOY_PATH/deploy.sh' --logout '$ECR_REGISTRY' || true"
+          }
+          trap cleanup EXIT
+
           tar -czf /tmp/keycloak-deploy-bundle.tgz docker-compose.yml deploy.sh .env traefik/keycloak.yml
           $SSH "mkdir -p '$DEPLOY_PATH' && tar -xzf - -C '$DEPLOY_PATH' && chmod 600 '$DEPLOY_PATH/.env'" < /tmp/keycloak-deploy-bundle.tgz
-          $SSH "chmod +x '$DEPLOY_PATH/deploy.sh' && '$DEPLOY_PATH/deploy.sh' '$DEPLOY_PATH'"
+
+          # Install Docker before attempting docker login.
+          $SSH "chmod +x '$DEPLOY_PATH/deploy.sh' && '$DEPLOY_PATH/deploy.sh' --bootstrap '$DEPLOY_PATH'"
+
+          aws ecr get-login-password --region "${{ secrets.AWS_REGION }}" \
+            | $SSH "'$DEPLOY_PATH/deploy.sh' --login '$ECR_REGISTRY'"
+
+          $SSH "'$DEPLOY_PATH/deploy.sh' '$DEPLOY_PATH'"
 
       - name: Deployment summary
         run: |
@@ -149,7 +171,7 @@ jobs:
             echo "### Keycloak deployed"
             echo ""
             echo "- keycloak: \`${{ inputs.keycloakTag }}\`"
-            echo "- keycloak-backup: \`${{ inputs.backupTag }}\`"
+            echo "- keycloak-backup: \`${{ vars.BACKUP_TAG || '1.0.0' }}\`"
             echo "- URL: https://${{ vars.KEYCLOAK_DOMAIN }}"
             echo "- Logs (Dozzle, tailnet only): http://<server tailnet name>:8888"
           } >> "$GITHUB_STEP_SUMMARY"

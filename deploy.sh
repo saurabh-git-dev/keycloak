@@ -3,18 +3,25 @@
 # installs Docker + Compose if missing, restores the database if a dump was uploaded to
 # restore/keycloak-db-latest.sql, then pulls and starts the stack.
 #
-# Usage: deploy.sh [--down] [DEPLOY_PATH]     (default DEPLOY_PATH: /opt/keycloak)
+# Usage: deploy.sh [--bootstrap | --down] [DEPLOY_PATH]     (default DEPLOY_PATH: /opt/keycloak)
+#        deploy.sh --login REGISTRY      (password on stdin)
+#        deploy.sh --logout REGISTRY
+#   --bootstrap   only install Docker (run before --login on a blank machine)
+#   --login       docker login for the private ECR registry, as the user that pulls
 set -Eeuo pipefail
 
 log() { echo "[deploy] $*"; }
 fail() { echo "[deploy] ERROR: $*" >&2; exit 1; }
 
 DEPLOY_PATH="/opt/keycloak"
-DOWN_ONLY=false
+MODE=deploy
+REGISTRY=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --down) DOWN_ONLY=true ;;
-        -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+        --down) MODE=down ;;
+        --bootstrap) MODE=bootstrap ;;
+        --login|--logout) MODE="${1#--}"; REGISTRY="${2:-}"; [ -n "$REGISTRY" ] || fail "$1 needs a registry"; shift ;;
+        -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
         --*) fail "unknown option: $1" ;;
         *) DEPLOY_PATH="$1" ;;
     esac
@@ -103,10 +110,20 @@ restore_database() {
 }
 
 main() {
+    case "$MODE" in
+        login) $SUDO docker login --username AWS --password-stdin "$REGISTRY"; return ;;
+        logout) command -v docker >/dev/null 2>&1 && $SUDO docker logout "$REGISTRY" || true; return ;;
+    esac
+
     [ -f "$DEPLOY_PATH/docker-compose.yml" ] || fail "docker-compose.yml not found in $DEPLOY_PATH"
     install_docker
 
-    if $DOWN_ONLY; then
+    if [ "$MODE" = bootstrap ]; then
+        log "docker ready"
+        return
+    fi
+
+    if [ "$MODE" = down ]; then
         [ -f "$ENV_FILE" ] && compose down --remove-orphans || true
         log "stack stopped"
         return

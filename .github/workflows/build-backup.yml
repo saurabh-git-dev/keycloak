@@ -1,0 +1,73 @@
+name: Build Backup Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag for the backup image (e.g. '1.0.0')"
+        required: false
+        type: string
+        default: "1.0.0"
+      buildRunner:
+        description: "GitHub runner label used by build job (for example: ubuntu-latest or ubuntu-24.04-arm)"
+        required: false
+        type: string
+        default: "ubuntu-latest"
+
+env:
+  ECR_REGISTRY: public.ecr.aws/${{ secrets.PUBLIC_ECR_REGISTRY_ALIAS }}
+  BACKUP_REPO: keycloak-backup
+
+jobs:
+  build-and-push:
+    name: Build & Push
+    runs-on: ${{ inputs.buildRunner }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.DEPLOY_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.DEPLOY_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR Public
+        run: |
+          # ECR Public is only available in us-east-1
+          aws ecr-public get-login-password --region us-east-1 \
+            | docker login --username AWS --password-stdin public.ecr.aws
+
+      # Emulation for the other platform of the multi-arch build.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Set image tags
+        id: tags
+        run: |
+          echo "backup_image=${{ env.ECR_REGISTRY }}/${{ env.BACKUP_REPO }}" >> "$GITHUB_OUTPUT"
+          echo "backup_tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push backup image
+        run: |
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --tag "${{ steps.tags.outputs.backup_image }}:${{ steps.tags.outputs.backup_tag }}" \
+            -f ./backup/Dockerfile \
+            --push \
+            ./backup
+
+      - name: Summary
+        run: |
+          {
+            echo "### Images pushed to ECR Public"
+            echo ""
+            echo "| Image | Tags |"
+            echo "|-------|------|"
+            echo "| \`${{ steps.tags.outputs.backup_image }}\` | \`${{ steps.tags.outputs.backup_tag }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
