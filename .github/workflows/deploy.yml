@@ -177,6 +177,11 @@ jobs:
           }
           trap cleanup EXIT
 
+          # Render the domain before upload, like srdm: Traefik watches this file, and an
+          # unrendered copy makes it request a certificate for "__KEYCLOAK_DOMAIN__".
+          sed -i "s|__KEYCLOAK_DOMAIN__|${{ vars.KEYCLOAK_DOMAIN }}|g" traefik/keycloak.yml
+          if grep -q '__KEYCLOAK_DOMAIN__' traefik/keycloak.yml; then echo "traefik/keycloak.yml not rendered"; exit 1; fi
+
           tar -czf /tmp/keycloak-deploy-bundle.tgz docker-compose.yml deploy.sh .env traefik/keycloak.yml
           $SSH "mkdir -p '$DEPLOY_PATH' && tar -xzf - -C '$DEPLOY_PATH' && chmod 600 '$DEPLOY_PATH/.env'" < /tmp/keycloak-deploy-bundle.tgz
 

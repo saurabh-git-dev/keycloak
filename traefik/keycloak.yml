@@ -1,4 +1,5 @@
-# Traefik routes for Keycloak. deploy.sh replaces __KEYCLOAK_DOMAIN__ from .env.
+# Traefik routes for Keycloak. The deploy workflow replaces __KEYCLOAK_DOMAIN__ before upload
+# (deploy.sh also does, for manual deploys).
 http:
   routers:
     keycloak-web:
