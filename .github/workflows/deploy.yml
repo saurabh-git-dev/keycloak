@@ -93,7 +93,7 @@ jobs:
           KEYCLOAK_ADMIN_PASSWORD=${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
           AWS_ACCESS_KEY_ID=${{ secrets.S3_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY=${{ secrets.S3_AWS_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION=${{ secrets.S3_AWS_DEFAULT_REGION || 'us-east-1' }}
+          AWS_DEFAULT_REGION=${{ secrets.S3_AWS_DEFAULT_REGION || secrets.AWS_REGION }}
           S3_BUCKET=${{ secrets.S3_BUCKET }}
           S3_PREFIX=${{ secrets.S3_PREFIX || 'keycloak' }}
           BACKUP_INTERVAL_SECONDS=${{ vars.BACKUP_INTERVAL_SECONDS || '21600' }}
@@ -101,10 +101,11 @@ jobs:
           sed -i 's/^[[:space:]]*//' .env
 
       - name: Restore latest backup from S3 if the server has no database
+        # Reads the backup with the deploy key (DEPLOY_AWS_*, set by "Authenticate to AWS"), like
+        # srdm. The backup key (S3_AWS_*) is only for the backup container's uploads.
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.S3_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_AWS_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: ${{ secrets.S3_AWS_DEFAULT_REGION || 'us-east-1' }}
+          AWS_REGION: ${{ secrets.S3_AWS_DEFAULT_REGION || secrets.AWS_REGION }}
+          AWS_DEFAULT_REGION: ${{ secrets.S3_AWS_DEFAULT_REGION || secrets.AWS_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
           S3_PREFIX: ${{ secrets.S3_PREFIX || 'keycloak' }}
           TARGET: ${{ secrets.KEYCLOAK_SSH_USER }}@${{ secrets.KEYCLOAK_SERVER_TS_HOST }}
@@ -113,19 +114,41 @@ jobs:
         run: |
           set -euo pipefail
           SSH="ssh -o StrictHostKeyChecking=no $TARGET"
+          S3_PREFIX="${S3_PREFIX%/}"
           # Plain SQL (what backup.sh writes) first, then a gzipped export (the initial prod dump).
           # Once a .sql backup exists the .sql.gz is ignored and can be deleted.
           LATEST_KEYS="$S3_PREFIX/latest/keycloak-db-latest.sql $S3_PREFIX/latest/keycloak-db-latest.sql.gz"
 
           DB_EXISTS=$($SSH "[ -d '$DEPLOY_PATH/postgres' ] && echo yes || echo no")
           if [ "$DB_EXISTS" = "yes" ] && [ "$FORCE_RESTORE" != "true" ]; then
-            echo "Server already has a database; skipping restore."
+            echo "Server already has a database ($DEPLOY_PATH/postgres); skipping restore."
+            echo "To replace it with the latest S3 backup, run this workflow with forceRestoreLatest=true."
             exit 0
           fi
 
+          # A missing bucket also answers 404 to head-object, so check the bucket first.
+          if ! err=$(aws s3api head-bucket --bucket "$S3_BUCKET" 2>&1 >/dev/null); then
+            echo "Cannot access bucket '$S3_BUCKET' (check S3_BUCKET and the S3_AWS_* user's policy):"
+            echo "$err"
+            exit 1
+          fi
+
           for key in $LATEST_KEYS; do
+            echo "Checking s3://$S3_BUCKET/$key"
             # Exact key: "aws s3 ls" matches prefixes (.sql would match .sql.gz).
-            if aws s3api head-object --bucket "$S3_BUCKET" --key "$key" > /dev/null 2>&1; then
+            # Only "not found" moves on: starting empty creates a database, and later deploys
+            # would then skip the restore. Any other error (access, bucket, region) stops here.
+            if err=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$key" 2>&1 >/dev/null); then
+              FOUND=true
+            elif echo "$err" | grep -qE '\((404|NoSuchKey)\)|Not Found'; then
+              echo "  not found"
+              continue
+            else
+              echo "Cannot read s3://$S3_BUCKET/$key:"
+              echo "$err"
+              exit 1
+            fi
+            if [ "$FOUND" = "true" ]; then
               if [ "$DB_EXISTS" = "yes" ]; then
                 echo "forceRestoreLatest=true: replacing the server's database with the latest backup."
               fi

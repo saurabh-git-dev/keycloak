@@ -78,7 +78,8 @@ Create an OAuth client (Settings → OAuth clients) with the `auth_keys` write s
    timestamped dumps (e.g. after 30 days); `latest/` is overwritten on every backup.
 3. Two IAM users, with these policies.
 
-Build and deploy (`DEPLOY_AWS_*`: pushes both images, and gives the server a pull token):
+Build and deploy (`DEPLOY_AWS_*`: pushes both images, gives the server a pull token, and
+reads the latest backup when a deploy restores, like srdm):
 
 ```json
 {
@@ -105,19 +106,23 @@ Build and deploy (`DEPLOY_AWS_*`: pushes both images, and gives the server a pul
       "Effect": "Allow",
       "Action": ["ecr:GetAuthorizationToken", "ecr-public:GetAuthorizationToken", "sts:GetServiceBearerToken"],
       "Resource": "*"
-    }
+    },
+    { "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::<S3_BUCKET>/<S3_PREFIX>/*" },
+    { "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::<S3_BUCKET>" }
   ]
 }
 ```
 
-Backup and restore (`S3_AWS_*`, used by the deploy workflow and the backup container):
+`s3:ListBucket` makes a missing backup answer "404 Not Found" instead of "403 Forbidden", so the
+deploy can tell "no backup yet" (start empty) from "no access" (stop).
+
+Backups (`S3_AWS_*`, used only by the backup container on the server):
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
-    { "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::<S3_BUCKET>/*" },
-    { "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::<S3_BUCKET>" }
+    { "Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::<S3_BUCKET>/<S3_PREFIX>/*" }
   ]
 }
 ```
@@ -127,13 +132,14 @@ Backup and restore (`S3_AWS_*`, used by the deploy workflow and the backup conta
 | Secret | Used by | What |
 |---|---|---|
 | `SUBMODULES_TOKEN` | build | Fine-grained token, read-only "Contents" on `keycloak-email-2fa` and `keycloak-theme` |
-| `DEPLOY_AWS_ACCESS_KEY_ID`, `DEPLOY_AWS_SECRET_ACCESS_KEY` | build, build-backup, deploy | ECR push/pull user |
+| `DEPLOY_AWS_ACCESS_KEY_ID`, `DEPLOY_AWS_SECRET_ACCESS_KEY` | build, build-backup, deploy | ECR push/pull, and reading the backup to restore |
 | `AWS_ACCOUNT_ID`, `AWS_REGION` | build, deploy | Private ECR registry (`<AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com`) |
 | `PUBLIC_ECR_REGISTRY_ALIAS` | build-backup, deploy | ECR Public alias |
 | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET` | deploy | Tailscale OAuth client |
 | `KEYCLOAK_SERVER_TS_HOST` | deploy | Server's tailnet IP or MagicDNS name |
 | `KEYCLOAK_SSH_USER` | deploy | SSH user on the server |
-| `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY`, `S3_AWS_DEFAULT_REGION` | deploy | Backup/restore user |
+| `S3_AWS_ACCESS_KEY_ID`, `S3_AWS_SECRET_ACCESS_KEY` | deploy | Backup container's upload key (written to the server's `.env`) |
+| `S3_AWS_DEFAULT_REGION` | deploy | Bucket region (default `AWS_REGION`) |
 | `S3_BUCKET`, `S3_PREFIX` | deploy | Backup location (prefix default `keycloak`) |
 | `POSTGRES_PASSWORD` | deploy | Optional, default `keycloak`. Postgres is reachable only inside the Docker network. Applied only when the database is first created: changing it later breaks Keycloak's connection |
 | `KEYCLOAK_ADMIN_PASSWORD` | deploy | Admin password, only used if the database has no admin yet |
